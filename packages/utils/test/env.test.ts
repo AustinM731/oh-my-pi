@@ -304,6 +304,38 @@ describe("filterChildShellEnv", () => {
 		});
 	});
 
+	it("does not restore deleted launcher values while still restoring empty ones shadowed by dotenv", async () => {
+		const cwd = path.dirname(writeTempEnv("PI_PREDICTION_TOKEN=dotenv-token\nEMPTY_LAUNCHER=dotenv-empty\n"));
+		const envModulePath = path.join(import.meta.dir, "..", "src", "env.ts");
+		const script = [
+			`import { filterChildShellEnv } from ${JSON.stringify(envModulePath)};`,
+			"delete Bun.env.PI_PREDICTION_TOKEN;",
+			"const child = filterChildShellEnv(Bun.env, process.cwd());",
+			"process.stdout.write(JSON.stringify({",
+			"  hasToken: Object.hasOwn(child, 'PI_PREDICTION_TOKEN'),",
+			"  emptyLauncher: child.EMPTY_LAUNCHER,",
+			"}));",
+		].join("\n");
+		const proc = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--eval", script], {
+			cwd,
+			env: {
+				...process.env,
+				PI_PREDICTION_TOKEN: "launcher-token",
+				EMPTY_LAUNCHER: "",
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+
+		expect(exitCode, stderr).toBe(0);
+		expect(JSON.parse(stdout)).toEqual({ hasToken: false, emptyLauncher: "" });
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"keeps filtering after the process working directory is deleted",
 		async () => {

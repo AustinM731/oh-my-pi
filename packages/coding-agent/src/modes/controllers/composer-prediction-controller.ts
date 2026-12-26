@@ -1,5 +1,6 @@
 import {
 	buildRemotePredictionMessages,
+	MAX_REMOTE_PREDICTION_BYTES,
 	type PredictionEndpoint,
 	predictionURL,
 	type RemotePredictionMessage,
@@ -9,7 +10,8 @@ import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import type { MeterProvider } from "@opentelemetry/api";
 import { logger, prompt, sanitizeText } from "@oh-my-pi/pi-utils";
 import composerPredictionPrompt from "../../prompts/system/composer-prediction-user.md" with { type: "text" };
-import type { AgentViewSession } from "../../session/agent-session-handle";
+import type { SecretObfuscator } from "../../secrets/obfuscator";
+import { type AgentViewSession, isLocalAgentSession } from "../../session/agent-session-handle";
 import { isAdvisorCard } from "../../session/queued-messages";
 import { cfgComposerPredictionAlternatives, cfgComposerPredictions } from "../settings";
 import type { InteractiveModeContext } from "../types";
@@ -196,6 +198,25 @@ function parseReply(reply: string, alternatives: boolean): string[] | undefined 
 	return text === undefined ? undefined : [text];
 }
 
+/** Restore reversible secret placeholders in validated remote choices, re-applying composer bounds and dedupe. */
+function restorePredictionChoices(
+	choices: string[] | undefined,
+	obfuscator: SecretObfuscator | undefined,
+): string[] | undefined {
+	if (!choices || !obfuscator?.hasSecrets()) return choices;
+	const restored: string[] = [];
+	const seen = new Set<string>();
+	for (const choice of choices) {
+		const text = parseComposerPrediction(obfuscator.deobfuscate(choice));
+		if (!text) continue;
+		const key = text.toLowerCase().replace(NON_WORD, " ").trim() || text;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		restored.push(text);
+	}
+	return restored.length > 0 ? restored : undefined;
+}
+
 /**
  * Composer predictions: once a turn completes, run an ephemeral side turn on
  * the session's model and context (the same prompt prefix, so it reads the
@@ -350,8 +371,16 @@ export class ComposerPredictionController {
 			const signal = AbortSignal.any([abort.signal, deadline.signal]);
 			if (this.#endpoint) {
 				// Only human and assistant text crosses this boundary. Never include tool output, reasoning or images.
-				const messages = buildRemotePredictionMessages(source.session.messages);
-				choices = messages.length ? await fetchPrediction(this.#endpoint, messages, max, signal) : undefined;
+				const obfuscator = isLocalAgentSession(source.session) ? source.session.obfuscator : undefined;
+				const messages = buildRemotePredictionMessages(
+					source.session.messages,
+					MAX_REMOTE_PREDICTION_BYTES,
+					obfuscator,
+				);
+				const rawChoices = messages.length
+					? await fetchPrediction(this.#endpoint, messages, max, signal)
+					: undefined;
+				choices = restorePredictionChoices(rawChoices, obfuscator);
 			} else {
 				const { replyText } = await source.session.runEphemeralTurn({
 					promptText: prompt.render(composerPredictionPrompt, {

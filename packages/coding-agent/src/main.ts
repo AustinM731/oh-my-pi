@@ -312,7 +312,7 @@ function rejectNoUiWithoutRpc(args: Pick<Args, "noUi" | "predictionEndpoint" | "
 		process.stderr.write(`${chalk.red("Error: --no-ui requires --mode rpc or --mode rpc-ui")}\n`);
 		process.exit(1);
 	}
-	if (args.predictionEndpoint) {
+	if (args.predictionEndpoint !== undefined) {
 		process.stderr.write(`${chalk.red("Error: --prediction-endpoint requires --mode rpc or --mode rpc-ui")}\n`);
 		process.exit(1);
 	}
@@ -1854,13 +1854,14 @@ export async function runRootCommand(
 		await logger.time("initTheme:initial", ensureTheme);
 
 		const parsedArgs = parsed;
-		const predictionEndpoint = parsedArgs.predictionEndpoint
-			? {
-					url: parsedArgs.predictionEndpoint,
-					token: $env.PI_PREDICTION_TOKEN,
-					providerKey: $env.PI_PREDICTION_PROVIDER_KEY || undefined,
-				}
-			: undefined;
+		const predictionEndpoint =
+			parsedArgs.predictionEndpoint !== undefined
+				? {
+						url: parsedArgs.predictionEndpoint,
+						token: $env.PI_PREDICTION_TOKEN,
+						providerKey: $env.PI_PREDICTION_PROVIDER_KEY || undefined,
+					}
+				: undefined;
 		if (predictionEndpoint) {
 			// Keep prediction credentials out of tools launched by the agent.
 			delete $env.PI_PREDICTION_TOKEN;

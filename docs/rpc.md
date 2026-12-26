@@ -1268,8 +1268,9 @@ on the agent host instead. Supply a full URL without credentials, query or
 fragment. The session still
 requires a configured model and enabled predictions. Commands, IDs, cancellation,
 retirement and feedback work as below. A compatible server such as Preempt
-receives user and assistant text, including any sensitive text in those messages.
-OMP omits system prompts, tool results, reasoning blocks and attachments.
+receives user and assistant text (redacted through the session's `secrets.enabled`
+obfuscator when enabled, with reversible placeholders restored locally in offered
+choices). OMP omits system prompts, tool results, reasoning blocks and attachments.
 Remote requests use the service's model and billing, bypass local prompt caching
 and local model-usage entries, and never retry through the local provider.
 Without the flag, inference stays on the session model as described below.

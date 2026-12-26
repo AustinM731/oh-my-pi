@@ -55,13 +55,14 @@ session.exportToHtml = async () => {
 	return "export.html";
 };
 const endpoint = parseArgs(process.argv.slice(2)).predictionEndpoint;
-const predictionEndpoint = endpoint
-	? {
-			url: endpoint,
-			token: Bun.env.PI_PREDICTION_TOKEN ?? "",
-			providerKey: Bun.env.PI_PREDICTION_PROVIDER_KEY || undefined,
-		}
-	: undefined;
+const predictionEndpoint =
+	endpoint !== undefined
+		? {
+				url: endpoint,
+				token: Bun.env.PI_PREDICTION_TOKEN ?? "",
+				providerKey: Bun.env.PI_PREDICTION_PROVIDER_KEY || undefined,
+			}
+		: undefined;
 if (predictionEndpoint) {
 	delete Bun.env.PI_PREDICTION_TOKEN;
 	delete Bun.env.PI_PREDICTION_PROVIDER_KEY;

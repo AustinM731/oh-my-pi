@@ -1,4 +1,6 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { SecretObfuscator } from "../secrets/obfuscator";
+import { SecretValueSet } from "../secrets/placeholder";
 import { isUserQueuedMessage, queueChipText } from "../session/queued-messages";
 
 export interface PredictionEndpoint {
@@ -71,16 +73,42 @@ function extractMessageText(message: AgentMessage): RemotePredictionMessage | un
 export function buildRemotePredictionMessages(
 	messages: readonly AgentMessage[],
 	maxBytes = MAX_REMOTE_PREDICTION_BYTES,
+	obfuscator?: SecretObfuscator,
 ): RemotePredictionMessage[] {
-	const coalesced: RemotePredictionMessage[] = [];
+	const extracted: RemotePredictionMessage[] = [];
 	for (const message of messages) {
 		const entry = extractMessageText(message);
-		if (!entry) continue;
+		if (entry) extracted.push(entry);
+	}
+	const sanitized =
+		obfuscator?.obfuscates() && extracted.length > 0
+			? obfuscator.batch(() => {
+					const sharedRegexSecretValues = new SecretValueSet();
+					for (const entry of extracted) {
+						for (const value of obfuscator.collectRegexSecretValuesForObfuscation(entry.content)) {
+							sharedRegexSecretValues.add(value);
+						}
+					}
+					return extracted.map(({ role, content }) => ({
+						role,
+						content:
+							role === "assistant"
+								? obfuscator.stripUnsafeFriendlyPlaceholderPrefixes(
+										obfuscator.obfuscate(content, sharedRegexSecretValues),
+										sharedRegexSecretValues,
+									)
+								: obfuscator.obfuscate(content, sharedRegexSecretValues),
+					}));
+				})
+			: extracted;
+	const coalesced: RemotePredictionMessage[] = [];
+	for (const { role, content } of sanitized) {
+		if (!content) continue;
 		const previous = coalesced.at(-1);
-		if (previous?.role === entry.role) {
-			previous.content = `${previous.content}\n\n${entry.content}`;
+		if (previous?.role === role) {
+			previous.content = `${previous.content}\n\n${content}`;
 		} else {
-			coalesced.push(entry);
+			coalesced.push({ role, content });
 		}
 	}
 	const encoder = new TextEncoder();
