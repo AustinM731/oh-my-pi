@@ -82,6 +82,7 @@ import { registerDaemonProjectPresence } from "./launch/presence";
 import type { MCPManager } from "./mcp";
 import type { InteractiveMode } from "./modes/interactive-mode";
 import { formatSessionContinuationNotice } from "./modes/persistence-failure";
+import { predictionURL } from "./modes/prediction-endpoint";
 import type { PrintModeOptions } from "./modes/print-mode";
 import type { RpcModeOptions } from "./modes/rpc/rpc-mode";
 import { claimRpcInput } from "./modes/rpc/rpc-input";
@@ -304,11 +305,17 @@ function applyProtocolDefaults(host: ProtocolHost, targetSettings: Settings = se
 	}
 }
 
-/** `--no-ui` only applies to RPC modes; reject it elsewhere (exit 1). */
-function rejectNoUiWithoutRpc(args: Pick<Args, "noUi" | "mode">): void {
-	if (!args.noUi || args.mode === "rpc" || args.mode === "rpc-ui") return;
-	process.stderr.write(`${chalk.red("Error: --no-ui requires --mode rpc or --mode rpc-ui")}\n`);
-	process.exit(1);
+/** `--no-ui` and `--prediction-endpoint` only apply to RPC modes; reject them elsewhere (exit 1). */
+function rejectNoUiWithoutRpc(args: Pick<Args, "noUi" | "predictionEndpoint" | "mode">): void {
+	if (args.mode === "rpc" || args.mode === "rpc-ui") return;
+	if (args.noUi) {
+		process.stderr.write(`${chalk.red("Error: --no-ui requires --mode rpc or --mode rpc-ui")}\n`);
+		process.exit(1);
+	}
+	if (args.predictionEndpoint !== undefined) {
+		process.stderr.write(`${chalk.red("Error: --prediction-endpoint requires --mode rpc or --mode rpc-ui")}\n`);
+		process.exit(1);
+	}
 }
 
 /** Fail an interactive launch whose stdin is not a terminal: the TUI cannot run there. */
@@ -1847,6 +1854,23 @@ export async function runRootCommand(
 		await logger.time("initTheme:initial", ensureTheme);
 
 		const parsedArgs = parsed;
+		const predictionEndpoint =
+			parsedArgs.predictionEndpoint !== undefined
+				? {
+						url: parsedArgs.predictionEndpoint,
+						token: $env.PI_PREDICTION_TOKEN,
+						providerKey: $env.PI_PREDICTION_PROVIDER_KEY || undefined,
+					}
+				: undefined;
+		if (predictionEndpoint) {
+			// Keep prediction credentials out of tools launched by the agent.
+			delete $env.PI_PREDICTION_TOKEN;
+			delete $env.PI_PREDICTION_PROVIDER_KEY;
+			delete $env.OMP_PREDICTION_TOKEN;
+			delete $env.OMP_PREDICTION_PROVIDER_KEY;
+			if (!predictionEndpoint.token?.trim()) throw new Error("--prediction-endpoint requires PI_PREDICTION_TOKEN");
+			predictionURL(predictionEndpoint);
+		}
 		try {
 			await logger.time("applyStartupCwd", applyStartupCwd, parsedArgs);
 		} catch (error: unknown) {
@@ -2851,6 +2875,7 @@ export async function runRootCommand(
 				stopStartupWatchdog();
 				logger.endTiming();
 				await runRpcMode(session, {
+					predictionEndpoint,
 					setToolUIContext: mode === "rpc-ui" ? setToolUIContext : undefined,
 					headless: parsedArgs.noUi === true,
 					subagentEventBus,

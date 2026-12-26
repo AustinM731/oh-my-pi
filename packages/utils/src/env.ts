@@ -205,11 +205,12 @@ function filterChildShellEnvInternal(
 			// an empty launcher value with the dotenv one, so restore the launcher
 			// value whenever what survived is exactly what the dotenv file defines.
 			if (
+				result[key] !== undefined &&
 				result[key] !== launchValue &&
 				(result[key] === launchEnv[key] ||
 					result[key] === expandedLaunchEnv[key] ||
-					result[key] === fallbackLaunchEnv?.[key] ||
-					result[key] === expandedFallbackLaunchEnv?.[key])
+					(fallbackLaunchEnv !== undefined && result[key] === fallbackLaunchEnv[key]) ||
+					(expandedFallbackLaunchEnv !== undefined && result[key] === expandedFallbackLaunchEnv[key]))
 			) {
 				result[key] = launchValue;
 			}

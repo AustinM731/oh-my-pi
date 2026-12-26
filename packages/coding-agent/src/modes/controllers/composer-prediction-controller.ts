@@ -1,9 +1,17 @@
+import {
+	buildRemotePredictionMessages,
+	MAX_REMOTE_PREDICTION_BYTES,
+	type PredictionEndpoint,
+	predictionURL,
+	type RemotePredictionMessage,
+} from "../prediction-endpoint";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import type { MeterProvider } from "@opentelemetry/api";
 import { logger, prompt, sanitizeText } from "@oh-my-pi/pi-utils";
 import composerPredictionPrompt from "../../prompts/system/composer-prediction-user.md" with { type: "text" };
-import type { AgentViewSession } from "../../session/agent-session-handle";
+import type { SecretObfuscator } from "../../secrets/obfuscator";
+import { type AgentViewSession, isLocalAgentSession } from "../../session/agent-session-handle";
 import { isAdvisorCard } from "../../session/queued-messages";
 import { cfgComposerPredictionAlternatives, cfgComposerPredictions } from "../settings";
 import type { InteractiveModeContext } from "../types";
@@ -95,7 +103,44 @@ export interface ComposerPredictionUpdate {
 	choices?: readonly string[];
 }
 
+/** One-shot inference. OMP owns offer IDs, retirement and feedback in this mode. */
+async function fetchPrediction(
+	endpoint: PredictionEndpoint,
+	messages: RemotePredictionMessage[],
+	maxChoices: number,
+	signal: AbortSignal,
+) {
+	const url = predictionURL(endpoint);
+	const response = await fetch(url, {
+		method: "POST",
+		redirect: "error",
+		signal,
+		headers: {
+			...(endpoint.providerKey && { "X-Preempt-Provider-Key": endpoint.providerKey }),
+			Authorization: "Bearer " + endpoint.token,
+			"Content-Type": "application/json",
+		},
+		body: JSON.stringify({ messages, maxChoices, retain: false }),
+	});
+	if (response.status === 504) throw new DOMException("Prediction service timed out", "TimeoutError");
+	if (!response.ok) throw new Error("Prediction service returned " + response.status);
+	const result: unknown = await response.json();
+	if (
+		!result ||
+		typeof result !== "object" ||
+		!("choices" in result) ||
+		!Array.isArray(result.choices) ||
+		!("status" in result) ||
+		result.status !== (result.choices.length ? "offered" : "skipped") ||
+		result.choices.length > maxChoices ||
+		!result.choices.every(item => typeof item === "string" && parseComposerPrediction(item) === item)
+	)
+		throw new Error("Invalid prediction response");
+	return result.choices.length ? (result.choices as string[]) : undefined;
+}
+
 export interface ComposerPredictionOptions {
+	endpoint?: PredictionEndpoint;
 	deadlineMs?: number;
 	/** Metrics sink; the global provider when unset. */
 	meterProvider?: MeterProvider;
@@ -109,8 +154,9 @@ export interface ComposerPredictionOptions {
  */
 export function parseComposerPrediction(reply: string): string | undefined {
 	let text = sanitizeText(reply).replace(/\s+/g, " ").trim();
-	const quoted = WRAPPING_QUOTES.exec(text);
-	if (quoted) text = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").trim();
+	for (let quoted = WRAPPING_QUOTES.exec(text); quoted; quoted = WRAPPING_QUOTES.exec(text)) {
+		text = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").trim();
+	}
 	if (!text || text.includes(SKIP_REPLY) || text.length > MAX_PREDICTION_LENGTH) return undefined;
 	return text;
 }
@@ -152,6 +198,25 @@ function parseReply(reply: string, alternatives: boolean): string[] | undefined 
 	return text === undefined ? undefined : [text];
 }
 
+/** Restore reversible secret placeholders in validated remote choices, re-applying composer bounds and dedupe. */
+function restorePredictionChoices(
+	choices: string[] | undefined,
+	obfuscator: SecretObfuscator | undefined,
+): string[] | undefined {
+	if (!choices || !obfuscator?.hasSecrets()) return choices;
+	const restored: string[] = [];
+	const seen = new Set<string>();
+	for (const choice of choices) {
+		const text = parseComposerPrediction(obfuscator.deobfuscate(choice));
+		if (!text) continue;
+		const key = text.toLowerCase().replace(NON_WORD, " ").trim() || text;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		restored.push(text);
+	}
+	return restored.length > 0 ? restored : undefined;
+}
+
 /**
  * Composer predictions: once a turn completes, run an ephemeral side turn on
  * the session's model and context (the same prompt prefix, so it reads the
@@ -161,6 +226,7 @@ function parseReply(reply: string, alternatives: boolean): string[] | undefined 
  */
 export class ComposerPredictionController {
 	readonly #ctx: ComposerPredictionContext;
+	readonly #endpoint?: PredictionEndpoint;
 	readonly #deadlineMs: number;
 	/** Metrics sink; the global provider when unset. */
 	readonly #meterProvider: MeterProvider | undefined;
@@ -172,6 +238,7 @@ export class ComposerPredictionController {
 
 	constructor(ctx: ComposerPredictionContext, options: ComposerPredictionOptions = {}) {
 		this.#ctx = ctx;
+		this.#endpoint = options.endpoint;
 		this.#deadlineMs = options.deadlineMs ?? PREDICTION_DEADLINE_MS;
 		this.#meterProvider = options.meterProvider;
 		this.#onUpdate = options.onUpdate;
@@ -211,7 +278,7 @@ export class ComposerPredictionController {
 		// skip the billed request either way.
 		const model = session.model;
 		if (
-			!model ||
+			(!model && !this.#endpoint) ||
 			session.isStreaming ||
 			session.isCompacting ||
 			session.isGeneratingHandoff ||
@@ -230,7 +297,7 @@ export class ComposerPredictionController {
 			// provider-facing id, which the usage ledger rejects.
 			sessionId: session.sessionManager.getSessionId(),
 			leafId: session.sessionManager.getLeafId(),
-			model: `${model.provider}/${model.id}`,
+			model: this.#endpoint ? "remote/predictions" : `${model!.provider}/${model!.id}`,
 		};
 		void this.#run(source, abort, cfgComposerPredictionAlternatives.get(this.#ctx.settings));
 		return id;
@@ -292,26 +359,50 @@ export class ComposerPredictionController {
 
 	async #run(source: PredictionSource, abort: AbortController, alternatives: boolean): Promise<void> {
 		const startedAt = performance.now();
-		const deadline = AbortSignal.timeout(this.#deadlineMs);
+		const deadline = new AbortController();
+		const timer = setTimeout(
+			() => deadline.abort(new DOMException("Prediction timed out", "TimeoutError")),
+			this.#deadlineMs,
+		);
 		let outcome: PredictionOutcome;
 		let choices: string[] | undefined;
 		try {
-			const { replyText } = await source.session.runEphemeralTurn({
-				promptText: prompt.render(composerPredictionPrompt, {
-					skip: SKIP_REPLY,
-					choices: alternatives ? MAX_PREDICTION_CHOICES : undefined,
-				}),
-				maxTokens: source.session.ephemeralMaxTokensPreservesRequest() ? PREDICTION_MAX_TOKENS : undefined,
-				minimizeEffort: true,
-				signal: AbortSignal.any([abort.signal, deadline]),
-				onUsage: message => this.#recordUsage(source, message),
-			});
-			choices = parseReply(replyText, alternatives);
+			const max = alternatives ? MAX_PREDICTION_CHOICES : 1;
+			const signal = AbortSignal.any([abort.signal, deadline.signal]);
+			if (this.#endpoint) {
+				// Only human and assistant text crosses this boundary. Never include tool output, reasoning or images.
+				const obfuscator = isLocalAgentSession(source.session) ? source.session.obfuscator : undefined;
+				const messages = buildRemotePredictionMessages(
+					source.session.messages,
+					MAX_REMOTE_PREDICTION_BYTES,
+					obfuscator,
+				);
+				const rawChoices = messages.length
+					? await fetchPrediction(this.#endpoint, messages, max, signal)
+					: undefined;
+				choices = restorePredictionChoices(rawChoices, obfuscator);
+			} else {
+				const { replyText } = await source.session.runEphemeralTurn({
+					promptText: prompt.render(composerPredictionPrompt, {
+						skip: SKIP_REPLY,
+						choices: alternatives ? MAX_PREDICTION_CHOICES : undefined,
+					}),
+					maxTokens: source.session.ephemeralMaxTokensPreservesRequest() ? PREDICTION_MAX_TOKENS : undefined,
+					minimizeEffort: true,
+					signal,
+					onUsage: message => this.#recordUsage(source, message),
+				});
+				choices = parseReply(replyText, alternatives);
+			}
+			signal.throwIfAborted();
 			outcome = this.#offer(source, abort, choices);
 		} catch (error) {
-			outcome = abort.signal.aborted ? "cancelled" : deadline.aborted ? "timeout" : "error";
+			const timedOut =
+				deadline.signal.aborted || (this.#endpoint && error instanceof Error && error.name === "TimeoutError");
+			outcome = abort.signal.aborted ? "cancelled" : timedOut ? "timeout" : "error";
 			if (outcome === "error") logger.debug("Composer prediction failed", { error: String(error) });
 		} finally {
+			clearTimeout(timer);
 			if (this.#pending?.abort === abort) this.#pending = undefined;
 		}
 		const offered = outcome === "offered" ? choices : undefined;

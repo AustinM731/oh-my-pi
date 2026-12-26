@@ -233,6 +233,9 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 	"--prompt-cache-key": (result, value) => {
 		result.providerPromptCacheKey = value;
 	},
+	"--prediction-endpoint": (result, value) => {
+		result.predictionEndpoint = value;
+	},
 	"--session-dir": (result, value) => {
 		result.sessionDir = value;
 	},

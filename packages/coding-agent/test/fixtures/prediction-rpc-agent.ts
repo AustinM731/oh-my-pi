@@ -2,8 +2,10 @@ import * as path from "node:path";
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { predictionURL } from "@oh-my-pi/pi-coding-agent/modes/prediction-endpoint";
 import { runRpcMode } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
@@ -52,4 +54,22 @@ session.exportToHtml = async () => {
 	await Bun.sleep(1000);
 	return "export.html";
 };
-await runRpcMode(session);
+const endpoint = parseArgs(process.argv.slice(2)).predictionEndpoint;
+const predictionEndpoint =
+	endpoint !== undefined
+		? {
+				url: endpoint,
+				token: Bun.env.PI_PREDICTION_TOKEN ?? "",
+				providerKey: Bun.env.PI_PREDICTION_PROVIDER_KEY || undefined,
+			}
+		: undefined;
+if (predictionEndpoint) {
+	delete Bun.env.PI_PREDICTION_TOKEN;
+	delete Bun.env.PI_PREDICTION_PROVIDER_KEY;
+	delete Bun.env.OMP_PREDICTION_TOKEN;
+	delete Bun.env.OMP_PREDICTION_PROVIDER_KEY;
+	if (!predictionEndpoint.token.trim()) throw new Error("--prediction-endpoint requires PI_PREDICTION_TOKEN");
+	predictionURL(predictionEndpoint);
+	agent.appendMessage({ role: "user", content: "review these edits", timestamp: 1 });
+}
+await runRpcMode(session, { predictionEndpoint });
