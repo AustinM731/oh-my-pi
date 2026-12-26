@@ -181,6 +181,7 @@ See [providers](./providers.md) and [models](./models.md) for model resolution.
 | --------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `--mode <mode>` | Output/transport mode: `text` (default), `json`, `rpc`, `acp`, or `rpc-ui`. See [output modes](#output-modes---mode). |
 | `--print`, `-p` | Process prompts non-interactively and exit.                                                                           |
+| `--prediction-endpoint <url>` | RPC only. Delegate next-message inference to a [prediction service](rpc.md#next-message-predictions). |
 | `--no-ui`       | With `rpc`/`rpc-ui`, make extensions headless without disabling rpc-ui tool UI.                                       |
 
 #### Information

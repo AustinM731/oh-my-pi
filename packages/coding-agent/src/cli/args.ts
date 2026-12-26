@@ -103,6 +103,7 @@ export interface Args {
 	motion?: MotionMode;
 	/** RPC modes only: run extensions without a UI; `rpc-ui` tool UI remains enabled. */
 	noUi?: boolean;
+	predictionEndpoint?: string;
 	autoApprove?: boolean;
 	approvalMode?: ApprovalMode;
 	messages: string[];

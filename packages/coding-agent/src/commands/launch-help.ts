@@ -70,6 +70,10 @@ export const launchHelp = {
 		}),
 		"from-claude": Flags.boolean({ description: "Import a Claude Code session into OMP" }),
 		"from-codex": Flags.boolean({ description: "Import a Codex session into OMP" }),
+		"prediction-endpoint": Flags.string({
+			description:
+				"RPC only. Send user and assistant text for next-message predictions to this URL using PI_PREDICTION_TOKEN",
+		}),
 		"session-dir": Flags.string({ description: "Directory for session storage and lookup" }),
 		"no-session": Flags.boolean({ description: "Don't save session (ephemeral)" }),
 		models: Flags.string({ description: `Comma-separated model patterns for ${formatKeyHint("ctrl+p")} cycling` }),

@@ -12,6 +12,7 @@ import { isRecord, ptree, readJsonl, toError } from "@oh-my-pi/pi-utils";
 import type { LogoutAccount } from "@oh-my-pi/pi-tui/overlays/logout-account-selector";
 import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
 import type { FileSink } from "bun";
+import { type PredictionEndpoint, predictionURL } from "../prediction-endpoint";
 import type { BashResult } from "../../exec/bash-executor";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
 import type { CacheWarmingMode } from "../../session/cache-warmer";
@@ -102,6 +103,8 @@ export interface RpcClientOptions {
 	model?: string;
 	/** Session directory for the agent */
 	sessionDir?: string;
+	/** Delegate prediction inference to Preempt or a compatible endpoint. Local launches only. */
+	predictionEndpoint?: PredictionEndpoint;
 	/** Additional CLI arguments */
 	args?: string[];
 	/** Grace period before escalating process termination (default: process utility default, 1000ms) */
@@ -414,8 +417,25 @@ export class RpcClient {
 		if (this.options.sessionDir) {
 			args.push("--session-dir", this.options.sessionDir);
 		}
+		const endpoint = this.options.predictionEndpoint;
+		if (endpoint) {
+			if (this.options.spawn) throw new Error("Configure prediction inference on the custom RPC transport");
+			if (
+				this.options.args?.some(arg => arg === "--prediction-endpoint" || arg.startsWith("--prediction-endpoint="))
+			)
+				throw new Error("Specify predictionEndpoint or --prediction-endpoint only once");
+			args.push("--prediction-endpoint", predictionURL(endpoint).href);
+		}
 		if (this.options.args) {
 			args.push(...this.options.args);
+		}
+		const env = { ...Bun.env, ...this.options.env };
+		if (endpoint) {
+			delete env.OMP_PREDICTION_TOKEN;
+			delete env.OMP_PREDICTION_PROVIDER_KEY;
+			env.PI_PREDICTION_TOKEN = endpoint.token;
+			if (endpoint.providerKey !== undefined) env.PI_PREDICTION_PROVIDER_KEY = endpoint.providerKey;
+			else delete env.PI_PREDICTION_PROVIDER_KEY;
 		}
 		const child = this.options.spawn
 			? await this.options.spawn(args)
@@ -425,7 +445,7 @@ export class RpcClient {
 						: [...(this.options.command ?? ["bun", cliPath]), ...args],
 					{
 						cwd: this.options.cwd,
-						env: { ...Bun.env, ...this.options.env },
+						env,
 						stdin: "pipe",
 					},
 				);

@@ -1245,6 +1245,48 @@ such notice and dropped, and the `btw` or session change proceeds.
 
 ### Next-message predictions
 
+**Optional remote inference.** For a locally launched agent, configure the
+existing client once. Use the service token for a server with preset credentials.
+
+```ts
+const client = new RpcClient({
+    predictionEndpoint: { url: "http://127.0.0.1:8787/v1/predictions", token },
+});
+await client.start();
+client.onNextMessagePrediction(handlePrediction);
+await client.predictNextMessage();
+```
+
+For a relay-enabled Preempt server, add `providerKey` to `predictionEndpoint`.
+Direct CLI launches can set `PI_PREDICTION_PROVIDER_KEY` instead. This sends the
+explicit key in `X-Preempt-Provider-Key` on each request. The RPC client never
+automatically selects a model key from the agent's credentials.
+
+The client passes the URL as `--prediction-endpoint` and the token via
+`PI_PREDICTION_TOKEN`. For a custom `spawn` or SSH transport, configure these
+on the agent host instead. Supply a full URL without credentials, query or
+fragment. The session still
+requires a configured model and enabled predictions. Commands, IDs, cancellation,
+retirement and feedback work as below. A compatible server such as Preempt
+receives user and assistant text, including any sensitive text in those messages.
+OMP omits system prompts, tool results, reasoning blocks and attachments.
+Remote requests use the service's model and billing, bypass local prompt caching
+and local model-usage entries, and never retry through the local provider.
+Without the flag, inference stays on the session model as described below.
+
+Use HTTPS outside loopback. The client sends an authenticated JSON POST with
+`Authorization: Bearer <PI_PREDICTION_TOKEN>` and follows no redirects.
+
+```json
+{"messages":[{"role":"user","content":"check the build"}],"maxChoices":1,"retain":false}
+```
+
+Return `{"status":"offered","choices":["run the tests"]}` or
+`{"status":"skipped","choices":[]}`. The limit is 1 or 4 according to the
+session's alternatives setting. HTTP 504 reports a timeout. Other non-success
+responses and malformed predictions report an error. OMP owns the offer's
+lifetime and sends no feedback to this endpoint.
+
 The TUI's composer predictions (`composer.predictions`, with up to four
 alternatives under `composer.predictionAlternatives`) for hosts that render
 their own composer. The server runs the same engine as the TUI: one ephemeral

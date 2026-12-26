@@ -13,6 +13,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { PredictionEndpoint } from "../prediction-endpoint";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
@@ -1387,6 +1388,8 @@ export function registerRpcPersistenceSurface(
 
 /** Startup options for {@link runRpcMode}. */
 export interface RpcModeOptions {
+	/** Explicit opt-in. Shares user and assistant text with this prediction service. */
+	predictionEndpoint?: PredictionEndpoint;
 	/** `--mode rpc-ui`: route tool UI (e.g. ask) over the protocol, independently of headless extensions. */
 	setToolUIContext?: (uiContext: ExtensionUIContext, hasUI: boolean) => void;
 	/** `--no-ui`: extensions run with `hasUI=false` and no UI frames; tool UI and host-issued login are unaffected. */
@@ -1471,6 +1474,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const btw = new RpcBtwController(session, output);
 	// Frames go straight to `output`, so `set_event_filter` (session events only) never drops them.
 	const nextMessagePredictor = new RpcNextMessagePredictor(session, output, {
+		endpoint: options.predictionEndpoint,
 		// Retiring host input counts from the moment it is read from stdin, so a long serial command it
 		// waits behind (a `login`) cannot reopen the gap; admission outlives an `abort_and_prompt` answer.
 		isHostBusy: () => retiringInputsInFlight.size > 0 || orderedInputsInFlight > 0 || sessionChangesInProgress > 0,
